@@ -1,0 +1,885 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { initializeApp } from 'firebase/app';
+import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+import { getFirestore, collection, addDoc, onSnapshot, doc, setDoc, updateDoc, arrayUnion, arrayRemove, serverTimestamp } from 'firebase/firestore';
+import { Home, Search, PlusSquare, PlaySquare, Heart, MessageCircle, Send, Bookmark, MoreHorizontal, Grid, User, Settings, LogOut, Image as ImageIcon, Loader, Camera, ChevronLeft, ChevronDown, Hexagon, Mail, KeyRound, ShieldCheck } from 'lucide-react';
+
+// --- Firebase Config ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'tori-min-real-email-v3';
+
+// --- EmailJS Config ---
+const EMAILJS_SERVICE_ID = 'service_g6dvcbp';
+const EMAILJS_TEMPLATE_ID = 'template_e5molxn';
+const EMAILJS_PUBLIC_KEY = 'JPc9NtydcOBEQ7qxm5zhF'; // کلیلی یەکەم
+const EMAILJS_FALLBACK_KEY = 'rEcaRviS5iVDz1l5R'; // کلیلی دووەم (ئەگەر یەکەم کاری نەکرد)
+
+// --- Image Compression ---
+const compressImage = (file, maxWidth = 800) => {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.readAsDataURL(file);
+    reader.onload = (event) => {
+      const img = new Image();
+      img.src = event.target.result;
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const scaleSize = maxWidth / img.width;
+        canvas.width = img.width > maxWidth ? maxWidth : img.width;
+        canvas.height = img.width > maxWidth ? img.height * scaleSize : img.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.8));
+      };
+    };
+  });
+};
+
+// --- Custom Logo ---
+const ToriLogo = ({ className = "", size = "text-xl" }) => (
+  <div className={`flex items-center gap-1.5 ${className}`}>
+    <div className="relative flex items-center justify-center">
+      <Hexagon size={size === "text-xl" ? 28 : 40} className="text-blue-600" fill="currentColor" />
+      <span className={`absolute text-white font-bold ${size === "text-xl" ? 'text-xs' : 'text-lg'}`}>TM</span>
+    </div>
+    <span className={`font-extrabold ${size} tracking-tight text-gray-900`} style={{ fontFamily: 'system-ui, -apple-system, sans-serif' }}>
+      تۆڕی من
+    </span>
+  </div>
+);
+
+// --- Verified Badge ---
+const VerifiedBadge = () => (
+  <svg aria-label="Verified" className="ml-1 w-4 h-4 text-blue-500 inline-block" fill="currentColor" viewBox="0 0 24 24">
+    <path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2zm-1.9 14.7L6 12.6l1.5-1.5 2.6 2.6 6.4-6.4 1.5 1.5-8 8z"></path>
+  </svg>
+);
+
+export default function App() {
+  const [fbUser, setFbUser] = useState(null);
+  const [activeUserId, setActiveUserId] = useState(null);
+  const [allUsers, setAllUsers] = useState([]);
+  const [posts, setPosts] = useState([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    const savedUserId = localStorage.getItem('tori_session_v6');
+    if (savedUserId) setActiveUserId(savedUserId);
+    document.body.style.backgroundColor = '#ffffff';
+    document.body.style.color = '#000000';
+    document.body.style.overscrollBehaviorY = 'none';
+  }, []);
+
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (error) { console.error("Auth error:", error); }
+    };
+    initAuth();
+
+    const unsubscribe = onAuthStateChanged(auth, setFbUser);
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!fbUser) return;
+    
+    const usersRef = collection(db, 'artifacts', appId, 'public', 'data', 'users_v6');
+    const unsubUsers = onSnapshot(usersRef, (snap) => {
+      const usersData = snap.docs.map(doc => doc.data());
+      setAllUsers(usersData);
+      localStorage.setItem('tori_users_backup_v6', JSON.stringify(usersData));
+    }, () => {
+      const localUsers = localStorage.getItem('tori_users_backup_v6');
+      if (localUsers) setAllUsers(JSON.parse(localUsers));
+    });
+
+    const postsRef = collection(db, 'artifacts', appId, 'public', 'data', 'posts_v6');
+    const unsubPosts = onSnapshot(postsRef, (snap) => {
+      const p = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      p.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+      setPosts(p);
+      localStorage.setItem('tori_posts_backup_v6', JSON.stringify(p));
+      setLoading(false);
+    }, () => {
+      const localPosts = localStorage.getItem('tori_posts_backup_v6');
+      if (localPosts) setPosts(JSON.parse(localPosts));
+      setLoading(false);
+    });
+
+    return () => { unsubUsers(); unsubPosts(); };
+  }, [fbUser]);
+
+  const handleSetUser = (userId) => {
+    setActiveUserId(userId);
+    if (userId) localStorage.setItem('tori_session_v6', userId);
+    else localStorage.removeItem('tori_session_v6');
+  };
+
+  if (!fbUser || loading) {
+    return (
+      <div className="min-h-screen bg-white flex flex-col items-center justify-center">
+        <ToriLogo size="text-3xl" className="mb-6 animate-pulse scale-125" />
+        <Loader className="animate-spin text-blue-600" size={32} />
+      </div>
+    );
+  }
+
+  const activeUser = allUsers.find(u => u.uid === activeUserId);
+
+  return (
+    <div className="min-h-screen bg-gray-50 flex justify-center" dir="rtl">
+      <div className="w-full max-w-[400px] bg-white min-h-screen relative flex flex-col border-x border-gray-200 shadow-sm">
+        {!activeUserId || !activeUser ? (
+          <AuthScreen allUsers={allUsers} onLogin={handleSetUser} />
+        ) : (
+          <MainLayout activeUser={activeUser} allUsers={allUsers} posts={posts} onLogout={() => handleSetUser(null)} />
+        )}
+      </div>
+    </div>
+  );
+}
+
+// --- Auth Screen with Debugging Info ---
+const AuthScreen = ({ allUsers, onLogin }) => {
+  const [mode, setMode] = useState('login'); 
+  const [formData, setFormData] = useState({ username: '', email: '', password: '', fullName: '' });
+  const [error, setError] = useState('');
+  const [processing, setProcessing] = useState(false);
+  const [emailStatus, setEmailStatus] = useState('');
+  
+  const [verifyCode, setVerifyCode] = useState(['', '', '', '', '', '']);
+  const [generatedCode, setGeneratedCode] = useState('');
+  const codeInputs = useRef([]);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError(''); setProcessing(true);
+    const usernameLower = formData.username.toLowerCase().trim();
+    const emailLower = formData.email.toLowerCase().trim();
+
+    if (mode === 'login') {
+      const user = allUsers.find(u => 
+        (u.username === usernameLower || u.email === emailLower) && u.password === formData.password
+      );
+      if (user) onLogin(user.uid);
+      else setError('ناوی بەکارهێنەر/ئیمێڵ یان تێپەڕوشە هەڵەیە!');
+      setProcessing(false);
+    } 
+    else if (mode === 'signup') {
+      if (!formData.username || !formData.email || !formData.password || !formData.fullName) {
+        setError('تکایە هەموو بەشەکان پڕبکەرەوە'); setProcessing(false); return;
+      }
+      if (!formData.email.includes('@')) {
+         setError('ئیمێڵەکە هەڵەیە'); setProcessing(false); return;
+      }
+      if (formData.password.length < 6) {
+        setError('تێپەڕوشە دەبێت لانی کەم ٦ پیت/ژمارە بێت'); setProcessing(false); return;
+      }
+      if (allUsers.some(u => u.username === usernameLower)) {
+        setError('ئەم ناوی بەکارهێنەرە پێشتر بەکارهاتووە'); setProcessing(false); return;
+      }
+      if (allUsers.some(u => u.email === emailLower)) {
+        setError('ئەم ئیمێڵە پێشتر بەکارهاتووە'); setProcessing(false); return;
+      }
+
+      const code = Math.floor(100000 + Math.random() * 900000).toString();
+      setGeneratedCode(code);
+      setEmailStatus('خەریکی ناردنی ئیمێڵین بۆت...');
+      
+      // هەوڵدان بۆ ناردنی ئیمێڵ بە کلیلی یەکەم
+      try {
+        const sendEmailRequest = async (keyToUse) => {
+          return await fetch('https://api.emailjs.com/api/v1.0/email/send', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              service_id: EMAILJS_SERVICE_ID,
+              template_id: EMAILJS_TEMPLATE_ID,
+              user_id: keyToUse,
+              template_params: {
+                to_name: formData.fullName,
+                email: emailLower,
+                to_email: emailLower,
+                code: code
+              }
+            })
+          });
+        };
+
+        let response = await sendEmailRequest(EMAILJS_PUBLIC_KEY);
+
+        // ئەگەر بە کلیلی یەکەم کاری نەکرد، هەوڵبدە بە کلیلی دووەم
+        if (!response.ok) {
+           response = await sendEmailRequest(EMAILJS_FALLBACK_KEY);
+        }
+
+        if (response.ok) {
+           setMode('verify');
+        } else {
+           const errText = await response.text();
+           console.error("EmailJS Error:", errText);
+           // نیشاندانی کێشە ڕاستەقینەکە بۆ ئەوەی بزانین چییە
+           setError(`هەڵەی EmailJS: ${errText}`);
+        }
+      } catch (err) {
+        console.error(err);
+        setError(`کێشەی هێڵ: ${err.message}`);
+      }
+      setProcessing(false);
+      setEmailStatus('');
+    }
+  };
+
+  const handleVerify = async () => {
+    const enteredCode = verifyCode.join('');
+    if (enteredCode !== generatedCode) {
+      setError('کۆدەکە هەڵەیە، تکایە ئیمێڵەکەت بپشکنەرەوە!');
+      return;
+    }
+    
+    setProcessing(true);
+    setError('');
+    const newUid = crypto.randomUUID();
+    try {
+      await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'users_v6', newUid), {
+        uid: newUid,
+        username: formData.username.toLowerCase().trim(),
+        email: formData.email.toLowerCase().trim(),
+        password: formData.password,
+        fullName: formData.fullName,
+        bio: 'سڵاو! من لە تۆڕی منم.',
+        pfp: `https://api.dicebear.com/7.x/avataaars/svg?seed=${newUid}`,
+        followers: [], following: [],
+        isVerified: false,
+        createdAt: serverTimestamp()
+      });
+      onLogin(newUid);
+    } catch (err) { setError('هەڵەیەک ڕوویدا لە خەزنکردندا.'); setProcessing(false); }
+  };
+
+  const handleCodeChange = (index, value) => {
+    if (value.length > 1) value = value.slice(0, 1);
+    const newCode = [...verifyCode];
+    newCode[index] = value;
+    setVerifyCode(newCode);
+    
+    if (value !== '' && index < 5) codeInputs.current[index + 1].focus();
+  };
+
+  const handleCodeKeyDown = (index, e) => {
+    if (e.key === 'Backspace' && verifyCode[index] === '' && index > 0) {
+      codeInputs.current[index - 1].focus();
+    }
+  };
+
+  if (mode === 'verify') {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center p-6 bg-white">
+        <div className="w-full border border-gray-200 rounded-xl p-8 flex flex-col items-center shadow-sm">
+          <div className="w-16 h-16 bg-blue-50 rounded-full flex items-center justify-center mb-6">
+            <Mail size={32} className="text-blue-600" />
+          </div>
+          
+          <h2 className="text-xl font-bold text-gray-900 mb-2">دڵنیابوونەوەی ئیمێڵ</h2>
+          <p className="text-sm text-gray-500 text-center mb-8 leading-relaxed">
+            کۆدێکی ٦ ژمارەییمان نارد بۆ ئیمێڵەکەت:<br/>
+            <span className="font-bold text-gray-900 dir-ltr inline-block mt-1">{formData.email}</span>
+            <br/><span className="text-xs text-blue-500 font-bold mt-2 block">سەیری جیمەیڵەکەت بکە!</span>
+          </p>
+
+          {error && <div className="text-red-600 bg-red-50 w-full p-2 rounded-lg text-sm mb-4 text-center" dir="ltr">{error}</div>}
+
+          <div className="flex justify-center gap-2 mb-6 w-full" dir="ltr">
+            {verifyCode.map((digit, i) => (
+              <input
+                key={i}
+                ref={el => codeInputs.current[i] = el}
+                type="number"
+                min="0" max="9"
+                className="w-10 h-12 text-center text-xl font-bold bg-gray-50 border border-gray-300 rounded-lg outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+                value={digit}
+                onChange={e => handleCodeChange(i, e.target.value)}
+                onKeyDown={e => handleCodeKeyDown(i, e)}
+              />
+            ))}
+          </div>
+
+          <button 
+            onClick={handleVerify}
+            disabled={processing || verifyCode.join('').length < 6} 
+            className="w-full bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold py-3 rounded-lg text-sm flex justify-center items-center transition-colors shadow-md shadow-blue-500/20"
+          >
+            {processing ? <Loader className="animate-spin" size={20}/> : 'پەسەندکردن و چوونەژوورەوە'}
+          </button>
+          
+          <button onClick={() => setMode('signup')} className="mt-6 text-sm text-gray-500 hover:text-gray-800">
+            گۆڕینی ئیمێڵ
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex-1 flex flex-col items-center justify-center p-6 bg-white">
+      <div className="w-full border border-gray-200 rounded-xl p-8 flex flex-col items-center mb-4 shadow-sm">
+        <div className="mb-8 mt-2 scale-125">
+          <ToriLogo />
+        </div>
+
+        {error && <div className="text-red-600 bg-red-50 w-full p-3 rounded-lg text-sm mb-4 text-center border border-red-100 font-medium" dir="ltr">{error}</div>}
+        {emailStatus && <div className="text-blue-600 bg-blue-50 w-full p-3 rounded-lg text-sm mb-4 text-center font-bold flex items-center justify-center gap-2"><Loader className="animate-spin" size={16}/> {emailStatus}</div>}
+
+        <form onSubmit={handleSubmit} className="w-full space-y-3">
+          {mode === 'signup' && (
+            <input 
+              type="text" placeholder="ناوی تەواو"
+              className="w-full bg-gray-50 border border-gray-300 rounded-lg px-3 py-3 text-sm outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all"
+              value={formData.fullName} onChange={e => setFormData({...formData, fullName: e.target.value})}
+            />
+          )}
+          
+          <div className="relative">
+            <input 
+              type={mode === 'login' ? "text" : "email"} 
+              placeholder={mode === 'login' ? "ناوی بەکارهێنەر یان ئیمێڵ" : "ئیمێڵی ڕاستەقینە"} 
+              dir="ltr"
+              className="w-full bg-gray-50 border border-gray-300 rounded-lg px-3 py-3 text-sm outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all pl-10"
+              value={mode === 'login' ? formData.username : formData.email} 
+              onChange={e => {
+                if(mode === 'login') setFormData({...formData, username: e.target.value});
+                else setFormData({...formData, email: e.target.value.replace(/\s+/g, '')});
+              }}
+            />
+            <Mail className="absolute left-3 top-3.5 text-gray-400" size={16} />
+          </div>
+
+          {mode === 'signup' && (
+            <div className="relative">
+              <input 
+                type="text" placeholder="ناوی بەکارهێنەر (یوزەرنەیم)" dir="ltr"
+                className="w-full bg-gray-50 border border-gray-300 rounded-lg px-3 py-3 text-sm outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all pl-10"
+                value={formData.username} onChange={e => setFormData({...formData, username: e.target.value.replace(/\s+/g, '')})}
+              />
+              <User className="absolute left-3 top-3.5 text-gray-400" size={16} />
+            </div>
+          )}
+
+          <div className="relative">
+            <input 
+              type="password" placeholder="تێپەڕوشە (پاسۆرد)" dir="ltr"
+              className="w-full bg-gray-50 border border-gray-300 rounded-lg px-3 py-3 text-sm outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 transition-all pl-10"
+              value={formData.password} onChange={e => setFormData({...formData, password: e.target.value})}
+            />
+            <KeyRound className="absolute left-3 top-3.5 text-gray-400" size={16} />
+          </div>
+          
+          <button disabled={processing} className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 rounded-lg text-sm mt-4 flex justify-center items-center transition-colors shadow-md shadow-blue-500/20">
+            {processing ? <Loader className="animate-spin" size={20}/> : (mode === 'login' ? 'چوونەژوورەوە' : 'دروستکردنی هەژمار و ناردنی کۆد')}
+          </button>
+        </form>
+
+        <div className="flex items-center w-full my-6">
+          <div className="flex-1 h-px bg-gray-200"></div>
+          <span className="px-4 text-[13px] text-gray-400 font-semibold uppercase">یان</span>
+          <div className="flex-1 h-px bg-gray-200"></div>
+        </div>
+
+        <button className="flex items-center justify-center gap-2 text-blue-800 font-semibold text-sm hover:text-blue-900 transition-colors">
+          بە فەیسبووک چوونەژوورەوە
+        </button>
+      </div>
+
+      <div className="w-full border border-gray-200 rounded-xl p-5 flex justify-center gap-2 text-sm shadow-sm bg-gray-50/50">
+        <span className="text-gray-600">{mode === 'login' ? 'هەژمارت نییە؟' : 'پێشتر هەژمارت هەیە؟'}</span>
+        <button 
+          onClick={() => {
+            setMode(mode === 'login' ? 'signup' : 'login'); 
+            setError(''); 
+            setFormData({username: '', email: '', password: '', fullName: ''});
+          }} 
+          className="font-bold text-blue-600 hover:text-blue-700"
+        >
+          {mode === 'login' ? 'خۆت تۆمار بکە' : 'چوونەژوورەوە'}
+        </button>
+      </div>
+    </div>
+  );
+};
+
+// --- Main Layout ---
+const MainLayout = ({ activeUser, allUsers, posts, onLogout }) => {
+  const [tab, setTab] = useState('home');
+
+  return (
+    <>
+      <main className="flex-1 overflow-y-auto overflow-x-hidden pb-[55px] hide-scrollbar">
+        {tab === 'home' && <HomeFeed activeUser={activeUser} allUsers={allUsers} posts={posts} />}
+        {tab === 'search' && <SearchScreen activeUser={activeUser} allUsers={allUsers} />}
+        {tab === 'add' && <AddPost activeUser={activeUser} onFinish={() => setTab('home')} />}
+        {tab === 'reels' && <ReelsScreen />}
+        {tab === 'profile' && <ProfileScreen activeUser={activeUser} posts={posts} onLogout={onLogout} />}
+      </main>
+
+      <nav className="fixed bottom-0 w-full max-w-[400px] h-[55px] bg-white border-t border-gray-200 flex items-center justify-around z-50 px-2 pb-safe">
+        <NavBtn icon={<Home size={26} strokeWidth={tab === 'home' ? 2.5 : 2} fill={tab === 'home' ? 'black' : 'none'}/>} active={tab === 'home'} onClick={() => setTab('home')} />
+        <NavBtn icon={<Search size={26} strokeWidth={tab === 'search' ? 2.5 : 2}/>} active={tab === 'search'} onClick={() => setTab('search')} />
+        <NavBtn icon={<PlusSquare size={26} strokeWidth={tab === 'add' ? 2.5 : 2}/>} active={tab === 'add'} onClick={() => setTab('add')} />
+        <NavBtn icon={<PlaySquare size={26} strokeWidth={tab === 'reels' ? 2.5 : 2}/>} active={tab === 'reels'} onClick={() => setTab('reels')} />
+        <button onClick={() => setTab('profile')} className="p-1 transition-transform active:scale-90">
+          <img src={activeUser.pfp} className={`w-[28px] h-[28px] rounded-full object-cover ${tab === 'profile' ? 'border-[2px] border-black p-[2px]' : ''}`} alt=""/>
+        </button>
+      </nav>
+    </>
+  );
+};
+
+const NavBtn = ({ icon, active, onClick }) => (
+  <button onClick={onClick} className={`p-2 transition-all active:scale-90 ${active ? 'text-black transform scale-110' : 'text-gray-700'}`}>
+    {icon}
+  </button>
+);
+
+// --- Home Feed ---
+const HomeFeed = ({ activeUser, allUsers, posts }) => {
+  const stories = allUsers.filter(u => u.uid !== activeUser.uid).slice(0, 10);
+
+  return (
+    <div>
+      <div className="flex justify-between items-center px-4 h-[60px] bg-white sticky top-0 z-40 border-b border-gray-100">
+        <ToriLogo size="text-xl" />
+        <div className="flex gap-4">
+          <Heart size={24} className="text-gray-800" />
+          <div className="relative">
+             <MessageCircle size={24} className="text-gray-800" />
+             <span className="absolute -top-1 -right-1 bg-red-500 text-white text-[10px] w-4 h-4 rounded-full flex items-center justify-center font-bold border border-white">3</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex gap-4 overflow-x-auto px-4 py-3 border-b border-gray-100 hide-scrollbar bg-white">
+        <div className="flex flex-col items-center gap-1 flex-shrink-0 cursor-pointer">
+          <div className="relative w-[68px] h-[68px] rounded-full p-[2px]">
+            <img src={activeUser.pfp} className="w-full h-full rounded-full object-cover border border-gray-200" alt=""/>
+            <div className="absolute bottom-0 right-0 bg-blue-600 text-white rounded-full border-2 border-white w-[22px] h-[22px] flex items-center justify-center text-lg leading-none shadow-sm">+</div>
+          </div>
+          <span className="text-[11px] text-gray-500 mt-1">چیرۆکەکەت</span>
+        </div>
+        {stories.map(s => (
+          <div key={s.uid} className="flex flex-col items-center gap-1 flex-shrink-0 cursor-pointer">
+            <div className="w-[68px] h-[68px] rounded-full p-[2px] bg-gradient-to-tr from-yellow-400 via-pink-500 to-purple-500">
+              <img src={s.pfp} className="w-full h-full rounded-full object-cover border-[2.5px] border-white" alt=""/>
+            </div>
+            <span className="text-[11px] text-gray-800 truncate w-16 text-center mt-1">{s.username}</span>
+          </div>
+        ))}
+      </div>
+
+      <div className="bg-white">
+        {posts.length === 0 ? (
+          <div className="text-center py-20 text-gray-400 flex flex-col items-center">
+             <ImageIcon size={48} className="mb-4 opacity-50" />
+             <p className="font-medium">هێشتا هیچ پۆستێک نییە</p>
+          </div>
+        ) : (
+          posts.map(post => {
+            const author = allUsers.find(u => u.uid === post.userId) || { username: 'نەناسراو', pfp: '' };
+            return <PostCard key={post.id} post={post} author={author} activeUser={activeUser} />;
+          })
+        )}
+      </div>
+    </div>
+  );
+};
+
+const PostCard = ({ post, author, activeUser }) => {
+  const [commentText, setCommentText] = useState('');
+  const [showComments, setShowComments] = useState(false);
+  const isLiked = post.likes?.includes(activeUser.uid);
+
+  const handleLike = async () => {
+    const postRef = doc(db, 'artifacts', appId, 'public', 'data', 'posts_v6', post.id);
+    if (isLiked) await updateDoc(postRef, { likes: arrayRemove(activeUser.uid) });
+    else await updateDoc(postRef, { likes: arrayUnion(activeUser.uid) });
+  };
+
+  const submitComment = async (e) => {
+    e.preventDefault();
+    if (!commentText.trim()) return;
+    const postRef = doc(db, 'artifacts', appId, 'public', 'data', 'posts_v6', post.id);
+    await updateDoc(postRef, { comments: arrayUnion({ username: activeUser.username, text: commentText.trim() }) });
+    setCommentText('');
+  };
+
+  return (
+    <div className="bg-white mb-4 border-b border-gray-100 pb-2">
+      <div className="flex items-center justify-between px-3 py-3">
+        <div className="flex items-center gap-2.5">
+          <div className="w-[34px] h-[34px] rounded-full bg-gradient-to-tr from-yellow-400 to-pink-500 p-[2px]">
+            <img src={author.pfp} className="w-full h-full rounded-full object-cover border border-white" alt=""/>
+          </div>
+          <span className="font-semibold text-[14px] flex items-center text-gray-900">
+            {author.username} {author.isVerified && <VerifiedBadge />}
+          </span>
+        </div>
+        <MoreHorizontal size={20} className="text-gray-600"/>
+      </div>
+
+      {post.imageUrl && (
+        <div className="w-full bg-gray-50 flex items-center justify-center relative min-h-[300px]" onDoubleClick={handleLike}>
+          <img src={post.imageUrl} className="w-full max-h-[600px] object-cover" alt="" />
+        </div>
+      )}
+
+      <div className="flex items-center justify-between px-3 pt-3 pb-2">
+        <div className="flex gap-4">
+          <button onClick={handleLike} className="active:scale-75 transition-transform">
+            <Heart size={26} className={isLiked ? "text-red-500 fill-red-500" : "text-gray-900"} />
+          </button>
+          <button onClick={() => setShowComments(!showComments)}><MessageCircle size={26} className="text-gray-900" /></button>
+          <Send size={26} className="text-gray-900" />
+        </div>
+        <Bookmark size={26} className="text-gray-900" />
+      </div>
+
+      <div className="px-3 pb-3 text-[14px]">
+        <div className="font-semibold mb-1.5 text-gray-900">{post.likes?.length || 0} لایک</div>
+        <div className="text-gray-900 leading-tight">
+          <span className="font-semibold ml-2">{author.username}</span>
+          <span>{post.caption}</span>
+        </div>
+
+        {post.comments?.length > 0 && (
+          <div className="mt-1.5">
+            {!showComments && post.comments.length > 1 ? (
+              <button onClick={() => setShowComments(true)} className="text-gray-500 text-[13px] font-medium">
+                پشاندانی هەموو {post.comments.length} کۆمێنتەکان
+              </button>
+            ) : null}
+            <div className="space-y-1.5 mt-1.5">
+              {(showComments ? post.comments : post.comments.slice(-1)).map((c, i) => (
+                <div key={i} className="leading-tight">
+                  <span className="font-semibold ml-2 text-gray-900">{c.username}</span>
+                  <span className="text-gray-800">{c.text}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <form onSubmit={submitComment} className="mt-3 flex items-center gap-3">
+          <img src={activeUser.pfp} className="w-[26px] h-[26px] rounded-full object-cover" alt=""/>
+          <input 
+            type="text" placeholder="کۆمێنتێک بنووسە..."
+            className="flex-1 text-[13px] outline-none bg-transparent placeholder-gray-500"
+            value={commentText} onChange={e => setCommentText(e.target.value)}
+          />
+          {commentText && <button type="submit" className="text-blue-600 font-semibold text-[13px]">بڵاوکردنەوە</button>}
+        </form>
+      </div>
+    </div>
+  );
+};
+
+// --- Profile Screen ---
+const ProfileScreen = ({ activeUser, posts, onLogout }) => {
+  const [isEditing, setIsEditing] = useState(false);
+  const [editForm, setEditForm] = useState({ fullName: activeUser.fullName, bio: activeUser.bio || '' });
+  const [uploading, setUploading] = useState(false);
+  const fileInputRef = useRef(null);
+
+  const userPosts = posts.filter(p => p.userId === activeUser.uid);
+
+  const saveProfile = async () => {
+    const userRef = doc(db, 'artifacts', appId, 'public', 'data', 'users_v6', activeUser.uid);
+    await updateDoc(userRef, editForm);
+    setIsEditing(false);
+  };
+
+  const handleImageSelect = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    setUploading(true);
+    try {
+      const compressedBase64 = await compressImage(file, 400);
+      await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'users_v6', activeUser.uid), { pfp: compressedBase64 });
+    } catch (err) { console.error(err); }
+    setUploading(false);
+  };
+
+  const verifyAccount = async () => {
+    await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'users_v6', activeUser.uid), { isVerified: true });
+    alert('پیرۆزە! هەژمارەکەت سەلمێندرا و سەحە شینەکەت وەرگرت.');
+  };
+
+  if (isEditing) {
+    return (
+      <div className="bg-white min-h-screen">
+        <div className="flex items-center justify-between p-3 border-b border-gray-200 sticky top-0 bg-white z-10">
+          <div className="flex items-center gap-3">
+            <button onClick={() => setIsEditing(false)} className="p-1"><ChevronLeft size={28} /></button>
+            <h2 className="text-[17px] font-bold">دەستکاری پڕۆفایل</h2>
+          </div>
+          <button onClick={saveProfile} className="text-blue-600 font-bold text-lg px-2">✔</button>
+        </div>
+        
+        <div className="flex flex-col items-center my-6 relative">
+          <div className="relative">
+            <img src={activeUser.pfp} className={`w-[86px] h-[86px] rounded-full object-cover mb-3 ${uploading ? 'opacity-50' : ''}`} alt=""/>
+            {uploading && <div className="absolute inset-0 flex items-center justify-center top-[-10px]"><Loader className="animate-spin text-gray-800" /></div>}
+          </div>
+          <button onClick={() => fileInputRef.current.click()} className="text-blue-500 font-semibold text-[14px]">
+            گۆڕینی وێنەی پڕۆفایل
+          </button>
+          <input type="file" accept="image/*" ref={fileInputRef} onChange={handleImageSelect} className="hidden" />
+        </div>
+
+        <div className="px-4 space-y-4">
+          <div className="border-b border-gray-200 pb-2">
+             <label className="text-xs text-gray-500 font-medium block mb-1">ناوی تەواو</label>
+             <input type="text" className="w-full outline-none text-[16px] text-gray-900" value={editForm.fullName} onChange={e=>setEditForm({...editForm, fullName: e.target.value})} />
+          </div>
+          <div className="border-b border-gray-200 pb-2">
+             <label className="text-xs text-gray-500 font-medium block mb-1">ناوی بەکارهێنەر</label>
+             <input type="text" className="w-full outline-none text-[16px] text-gray-400 bg-gray-50 px-2 py-1 rounded" value={activeUser.username} readOnly dir="ltr" />
+          </div>
+          <div className="border-b border-gray-200 pb-2">
+             <label className="text-xs text-gray-500 font-medium block mb-1">ئیمێڵ</label>
+             <input type="text" className="w-full outline-none text-[16px] text-gray-400 bg-gray-50 px-2 py-1 rounded" value={activeUser.email} readOnly dir="ltr" />
+             <div className="flex items-center gap-1 mt-1 text-green-600">
+                <ShieldCheck size={12} /> <span className="text-[10px]">ئیمێڵ سەلمێنراوە</span>
+             </div>
+          </div>
+          <div className="border-b border-gray-200 pb-2">
+             <label className="text-xs text-gray-500 font-medium block mb-1">بایۆگرافی</label>
+             <textarea className="w-full outline-none text-[16px] resize-none text-gray-900" rows="3" value={editForm.bio} onChange={e=>setEditForm({...editForm, bio: e.target.value})} />
+          </div>
+          
+          <div className="pt-4 space-y-4 border-t border-gray-100">
+            {!activeUser.isVerified && (
+              <button onClick={verifyAccount} className="text-blue-600 font-semibold text-[15px] w-full text-right flex items-center justify-end gap-2">
+                وەرگرتنی سەحەی شین <VerifiedBadge />
+              </button>
+            )}
+            <button onClick={onLogout} className="text-red-500 font-semibold text-[15px] w-full text-right bg-red-50 py-3 px-4 rounded-lg">
+              چوونەدەرەوە لە هەژمار
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="bg-white min-h-screen">
+      <div className="flex justify-between items-center px-4 h-12 sticky top-0 bg-white z-10 border-b border-gray-100">
+        <h2 className="font-bold text-xl flex items-center gap-1 text-gray-900">
+          {activeUser.username} {activeUser.isVerified && <VerifiedBadge />} <ChevronDown size={18} className="mt-1 text-gray-600"/>
+        </h2>
+        <div className="flex gap-4">
+           <PlusSquare size={24} className="text-gray-900"/>
+           <Settings size={24} onClick={() => setIsEditing(true)} className="cursor-pointer text-gray-900" />
+        </div>
+      </div>
+
+      <div className="px-4 pt-4 pb-2 flex items-center justify-between">
+        <div className="w-[86px] h-[86px] rounded-full bg-gray-100 overflow-hidden border border-gray-200">
+           <img src={activeUser.pfp} className="w-full h-full object-cover" alt=""/>
+        </div>
+        <div className="flex flex-1 justify-around text-center ml-6">
+          <div><div className="font-bold text-[18px] text-gray-900">{userPosts.length}</div><div className="text-[13px] text-gray-800">پۆست</div></div>
+          <div><div className="font-bold text-[18px] text-gray-900">{activeUser.followers?.length || 0}</div><div className="text-[13px] text-gray-800">فۆڵۆوەرز</div></div>
+          <div><div className="font-bold text-[18px] text-gray-900">{activeUser.following?.length || 0}</div><div className="text-[13px] text-gray-800">فۆڵۆوینگ</div></div>
+        </div>
+      </div>
+
+      <div className="px-4 pb-4">
+        <h3 className="font-semibold text-[14px] text-gray-900">{activeUser.fullName}</h3>
+        <p className="text-[14px] text-gray-800 whitespace-pre-wrap leading-tight mt-0.5">{activeUser.bio}</p>
+      </div>
+
+      <div className="px-4 flex gap-2 mb-4">
+        <button onClick={() => setIsEditing(true)} className="flex-1 bg-gray-100 hover:bg-gray-200 transition-colors font-semibold text-[14px] py-1.5 rounded-lg text-gray-900">دەستکاری پڕۆفایل</button>
+        <button className="flex-1 bg-gray-100 hover:bg-gray-200 transition-colors font-semibold text-[14px] py-1.5 rounded-lg text-gray-900">شەیرکردنی پڕۆفایل</button>
+      </div>
+
+      <div className="flex border-t border-gray-200">
+        <div className="flex-1 flex justify-center py-2.5 border-b-[1px] border-black"><Grid size={24} className="text-gray-900"/></div>
+        <div className="flex-1 flex justify-center py-2.5"><User size={24} className="text-gray-400"/></div>
+      </div>
+
+      <div className="grid grid-cols-3 gap-[2px]">
+        {userPosts.map(post => (
+          <div key={post.id} className="aspect-square bg-gray-200 relative group cursor-pointer">
+            {post.imageUrl ? (
+              <img src={post.imageUrl} className="w-full h-full object-cover" alt="" />
+            ) : (
+              <div className="w-full h-full flex items-center justify-center p-2 text-center text-[11px] bg-gray-100 text-gray-800 font-medium">
+                {post.caption}
+              </div>
+            )}
+          </div>
+        ))}
+        {userPosts.length === 0 && (
+          <div className="col-span-3 text-center py-12 flex flex-col items-center justify-center border-t border-gray-100">
+            <Camera size={48} strokeWidth={1} className="text-gray-400 mb-3"/>
+            <h3 className="font-bold text-gray-900 text-lg">وێنە بڵاوبکەرەوە</h3>
+            <p className="text-gray-500 text-sm mt-1">کاتێک وێنە بڵاودەکەیتەوە، لێرە دەردەکەون.</p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+// --- Add Post ---
+const AddPost = ({ activeUser, onFinish }) => {
+  const [caption, setCaption] = useState('');
+  const [imageData, setImageData] = useState('');
+  const [saving, setSaving] = useState(false);
+  const fileInputRef = useRef(null);
+
+  const handleImageSelect = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const compressedBase64 = await compressImage(file, 800); 
+    setImageData(compressedBase64);
+  };
+
+  const handlePost = async () => {
+    if (!caption && !imageData) return;
+    setSaving(true);
+    try {
+      await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'posts_v6'), {
+        userId: activeUser.uid,
+        caption,
+        imageUrl: imageData,
+        likes: [], comments: [],
+        createdAt: serverTimestamp()
+      });
+      onFinish();
+    } catch (e) { console.error(e); }
+    setSaving(false);
+  };
+
+  return (
+    <div className="bg-white min-h-screen">
+      <div className="flex justify-between items-center px-4 h-12 border-b border-gray-200 sticky top-0 bg-white">
+        <button onClick={onFinish} className="text-3xl font-light text-gray-900 pb-1">&times;</button>
+        <h2 className="font-bold text-lg text-gray-900">پۆستێکی نوێ</h2>
+        <button onClick={handlePost} className="text-blue-500 font-bold text-[15px] px-2" disabled={saving || (!caption && !imageData)}>
+          {saving ? <Loader className="animate-spin" size={20}/> : 'بڵاوکردنەوە'}
+        </button>
+      </div>
+      
+      <div className="p-4 flex gap-3 border-b border-gray-100">
+        <img src={activeUser.pfp} className="w-[36px] h-[36px] rounded-full object-cover" alt=""/>
+        <textarea 
+          placeholder="کاپشنێک بنووسە..."
+          className="flex-1 outline-none resize-none pt-2 text-[15px] text-gray-900 placeholder-gray-400"
+          rows="4"
+          value={caption} onChange={e => setCaption(e.target.value)}
+        ></textarea>
+      </div>
+      
+      <div className="p-4">
+        <div 
+          onClick={() => fileInputRef.current.click()} 
+          className="w-full h-64 bg-gray-50 border-2 border-dashed border-gray-300 flex flex-col items-center justify-center cursor-pointer rounded-xl overflow-hidden relative hover:bg-gray-100 transition-colors"
+        >
+          {imageData ? (
+            <img src={imageData} className="w-full h-full object-cover" alt="Preview" />
+          ) : (
+             <>
+               <ImageIcon size={40} className="text-gray-400 mb-3" />
+               <span className="text-[14px] font-bold text-blue-500">وێنەیەک لێرە هەڵبژێرە لە مۆبایلەکەتەوە</span>
+             </>
+          )}
+        </div>
+        <input type="file" accept="image/*" ref={fileInputRef} onChange={handleImageSelect} className="hidden" />
+      </div>
+    </div>
+  );
+};
+
+// --- Search Screen ---
+const SearchScreen = ({ activeUser, allUsers }) => {
+  const [query, setQuery] = useState('');
+  const results = allUsers.filter(u => u.uid !== activeUser.uid && (u.username.toLowerCase().includes(query.toLowerCase()) || u.fullName.includes(query)));
+
+  const toggleFollow = async (targetId) => {
+    const isFollowing = activeUser.following?.includes(targetId);
+    const myRef = doc(db, 'artifacts', appId, 'public', 'data', 'users_v6', activeUser.uid);
+    const targetRef = doc(db, 'artifacts', appId, 'public', 'data', 'users_v6', targetId);
+
+    if (isFollowing) {
+      await updateDoc(myRef, { following: arrayRemove(targetId) });
+      await updateDoc(targetRef, { followers: arrayRemove(activeUser.uid) });
+    } else {
+      await updateDoc(myRef, { following: arrayUnion(targetId) });
+      await updateDoc(targetRef, { followers: arrayUnion(activeUser.uid) });
+    }
+  };
+
+  return (
+    <div className="bg-white min-h-screen">
+      <div className="p-3 sticky top-0 bg-white z-10 border-b border-gray-100">
+        <div className="bg-gray-100 rounded-lg flex items-center px-3 py-2">
+          <Search size={18} className="text-gray-500" />
+          <input 
+            type="text" placeholder="گەڕان" 
+            className="bg-transparent outline-none flex-1 px-2 text-[15px] text-gray-900"
+            value={query} onChange={e => setQuery(e.target.value)}
+          />
+        </div>
+      </div>
+      <div className="px-4 py-3 space-y-4">
+        {results.map(u => {
+          const isFollowing = activeUser.following?.includes(u.uid);
+          return (
+            <div key={u.uid} className="flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <div className="relative">
+                   <img src={u.pfp} className="w-[48px] h-[48px] rounded-full object-cover border border-gray-200" alt=""/>
+                </div>
+                <div>
+                  <div className="font-semibold text-[14px] flex items-center text-gray-900">
+                    {u.username} {u.isVerified && <VerifiedBadge />}
+                  </div>
+                  <div className="text-gray-500 text-[13px]">{u.fullName}</div>
+                </div>
+              </div>
+              <button 
+                onClick={() => toggleFollow(u.uid)}
+                className={`px-5 py-1.5 rounded-lg text-[13px] font-bold transition-colors ${isFollowing ? 'bg-gray-200 hover:bg-gray-300 text-black' : 'bg-blue-600 hover:bg-blue-700 text-white'}`}
+              >
+                {isFollowing ? 'لابردن' : 'فۆڵۆو'}
+              </button>
+            </div>
+          );
+        })}
+        {results.length === 0 && query && <div className="text-center text-gray-500 mt-10 font-medium">هیچ ئەنجامێک نەدۆزرایەوە</div>}
+      </div>
+    </div>
+  );
+};
+
+const ReelsScreen = () => (
+  <div className="h-[calc(100vh-55px)] bg-gray-900 text-white flex items-center justify-center relative">
+    <div className="text-center opacity-60 flex flex-col items-center">
+       <PlaySquare size={48} strokeWidth={1.5} className="mb-4" />
+       <p className="font-medium text-lg">بەشی ڕیڵز</p>
+       <p className="text-sm mt-1">لە داهاتوودا بەردەست دەبێت</p>
+    </div>
+  </div>
+);
+
